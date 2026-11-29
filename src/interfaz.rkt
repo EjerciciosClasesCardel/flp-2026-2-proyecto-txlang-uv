@@ -32,9 +32,12 @@
     (let ((pgm (scan&parse texto)))
 <<<<<<< Updated upstream
       (begin
+        (inicializar-almacen!)
         (chequear-programa pgm)
         (cases programa pgm
           (un-programa (decls cuerpo)
+
+            (registrar-declaraciones! decls)
             (value-of cuerpo (ambiente-vacio))))))))
 =======
       (chequear-programa pgm)
@@ -43,3 +46,9 @@
 
 (define correr
   (lambda (texto) (valor->texto (interpretar texto))))
+
+            (value-of cuerpo (ambiente-vacio))))))))
+
+(define correr
+  (lambda (texto) (valor->texto (interpretar texto))))
+
