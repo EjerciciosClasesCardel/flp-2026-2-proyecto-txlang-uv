@@ -9,7 +9,7 @@
   registro-tipo de nombre $cualquiera.
 |#
 
-(require "sintaxis.rkt" "unparse.rkt")
+(require "sintaxis.rkt" "unparse.rkt" "registros.rkt")
 (provide (all-defined-out))
 
 ;;; ----------------------------------------------------------
@@ -300,6 +300,19 @@
           (t-chequear-funciones (cdr rets) (cdr nombres) (cdr pids)
                                 (cdr ptipos) (cdr cuerpos) tenv2)))))
 
+;; t-exigir-campos : cada campo dado debe tener el tipo declarado.
+(define t-exigir-campos
+  (lambda (nombre decl ids tipos)
+    (if (null? ids)
+        #t
+        (begin
+          (exigir-tipo
+           (string-append "new " (symbol->string nombre)
+                          " (campo " (symbol->string (car ids)) ")")
+           (cdr (reg-buscar (car ids) decl))
+           (car tipos))
+          (t-exigir-campos nombre decl (cdr ids) (cdr tipos))))))
+
 ;; tipo-de : expresion x ambiente-tipos -> tipo
 ;; Se completa en los pasos siguientes (ref, proc, letrec, atomic, registros).
 (define tipo-de
@@ -382,6 +395,25 @@
               (tm (tipo-de manejador
                            (extend-tenv (list id) (list (string-tipo)) tenv))))
           (unir-tipos "atomic (cuerpo y manejador)" tc tm)))
+            ;; --- registros ---
+      (new-exp (nombre ids exps)
+        (let ((decl (reg-validar-campos nombre ids)))
+          (begin
+            (t-exigir-campos nombre decl ids (tipos-de exps tenv))
+            (registro-tipo nombre))))
+      (field-exp (e campo)
+        (let ((t (tipo-de e tenv)))
+          (if (cualquiera? t)
+              t
+              (cases tipo t
+                (registro-tipo (nombre)
+                  (let ((tc (reg-tipo-campo nombre campo)))
+                    (if tc
+                        tc
+                        (eopl:error 'chequeador
+                                    "field: el registro ~s no declara el campo ~s"
+                                    nombre campo))))
+                (else (error-de-tipo "field" "registro" t))))))
             (else
         (eopl:error 'chequeador "regla de tipo aún no implementada")))))
 
@@ -389,13 +421,21 @@
 ;;; Interfaz del chequeador
 ;;; ----------------------------------------------------------
 
-;; Mientras faltan reglas, no se conecta: deja pasar todo (paso 10).
+;; chequear-programa : programa -> programa
+;; Corre antes de evaluar; si el programa está mal tipado, aborta con error.
 (define chequear-programa
-  (lambda (pgm) pgm))
+  (lambda (pgm)
+    (cases programa pgm
+      (un-programa (decls cuerpo)
+        (begin
+          (tipo-de cuerpo (empty-tenv))
+          pgm)))))
 
 ;; Tipo del programa, escrito como texto: "int", "ref(bool)", "(int -> int)".
 (define tipo-del-programa
   (lambda (texto)
     (cases programa (scan&parse texto)
       (un-programa (decls cuerpo)
-        (texto-tipo (tipo-de cuerpo (empty-tenv)))))))
+        (begin
+          (registrar-registros! decls)
+          (texto-tipo (tipo-de cuerpo (empty-tenv))))))))

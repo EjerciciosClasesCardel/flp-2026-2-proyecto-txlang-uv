@@ -139,7 +139,7 @@
 (prueba "igualdad" "==(2, 2)" "true")
 (prueba "diferente" "!=(2, 2)" "false")
 (prueba "igualdad de cadenas" "==(\"a\", \"a\")" "true")
-(prueba "igualdad entre tipos distintos" "==(1, 1.0)" "false")
+(prueba-rechazo "igualdad entre tipos distintos" "==(1, 1.0)")
 (prueba-rechazo "relacional sobre booleanos" "<(true, false)")
 (prueba "and" "and(true, false)" "false")
 (prueba "or" "or(true, false)" "true")
@@ -235,6 +235,171 @@
 ;;; ==========================================================
 
 ;; --- Pruebas del ambiente de tipos y la igualdad (Juan Sebastian Navarrete) ---
+
+;; --- Registros ---
+(prueba "record: new y field"
+  "record P { x: int, y: bool }
+let p = new P { x = 1, y = true } in field(p, x) end"
+  "1")
+(prueba "record: campos en cualquier orden"
+  "record P { x: int, y: bool }
+let p = new P { y = true, x = 7 } in field(p, x) end"
+  "7")
+(prueba "record: la celda del campo es mutable"
+  "record C { saldo: ref(int) }
+let c = new C { saldo = ref(5) } in
+  begin set field(c, saldo) := 9; deref(field(c, saldo)) end
+end"
+  "9")
+(prueba "record: un registro es un valor"
+  "record P { x: int } new P { x = 1 }" "<registro P>")
+(prueba-tipo "record: tipo de new" "record P { x: int } new P { x = 1 }" "P")
+(prueba-tipo "record: tipo de field"
+  "record P { x: int, y: bool } let p = new P { x = 1, y = true } in field(p, y) end"
+  "bool")
+
+;; --- Registros mal formados o mal tipados ---
+(prueba-tipo "error: new sin un campo"
+  "record P { x: int, y: bool } new P { x = 1 }"
+  "ERROR: new: falta el campo y del registro P")
+(prueba-tipo "error: new con un campo sobrante"
+  "record P { x: int, y: bool } new P { x = 1, y = true, z = 2 }"
+  "ERROR: new: el registro P no declara el campo z")
+(prueba-tipo "error: new con un campo repetido"
+  "record P { x: int, y: bool } new P { x = 1, x = 2, y = true }"
+  "ERROR: new: el campo x está repetido en P")
+(prueba-tipo "error: campo con tipo equivocado"
+  "record P { x: int, y: bool } new P { x = true, y = true }"
+  "ERROR: chequeador: new P (campo x): se esperaba int y se encontró bool")
+(prueba-tipo "error: field de un campo inexistente"
+  "record P { x: int } let p = new P { x = 1 } in field(p, z) end"
+  "ERROR: chequeador: field: el registro P no declara el campo z")
+(prueba-tipo "error: field sobre algo que no es registro" "field(5, x)"
+  "ERROR: chequeador: field: se esperaba registro y se encontró int")
+(prueba-tipo "error: new de un registro no declarado" "new Q { x = 1 }"
+  "ERROR: registro: el registro Q no está declarado")
+
+;; --- Motor de transacciones (Juan Sebastian Navarrete) ---
+(initialize-store!)
+(let ((c0 (newref! (int-val 1))))
+  (begin
+    (abrir-transaccion!)
+    (setref! c0 (int-val 2))
+    (newref! (int-val 3))
+    (revertir-transaccion!)
+    (verificar "revertir restaura la celda"
+               (valor->texto (deref-ref c0)) "1")
+    (verificar "revertir descarta las celdas creadas dentro"
+               (number->string (almacen-tamano)) "1")))
+
+(initialize-store!)
+(let ((c0 (newref! (int-val 1))))
+  (begin
+    (abrir-transaccion!)
+    (setref! c0 (int-val 2))
+    (confirmar-transaccion!)
+    (verificar "confirmar deja las escrituras"
+               (valor->texto (deref-ref c0)) "2")))
+
+(initialize-store!)
+(let ((c0 (newref! (int-val 1))))
+  (begin
+    (abrir-transaccion!)
+    (abrir-transaccion!)
+    (setref! c0 (int-val 9))
+    (confirmar-transaccion!)
+    (revertir-transaccion!)
+    (verificar "hija confirmada y padre revierte"
+               (valor->texto (deref-ref c0)) "1")))
+
+;; --- atomic y abort con programas ---
+(prueba "ejemplo 2: transferencia que se confirma"
+  "let origen = ref(500), destino = ref(120) in
+  begin
+    atomic
+      begin
+        set origen := -(deref(origen), 200);
+        set destino := +(deref(destino), 200);
+        deref(destino)
+      end
+    onfail (m) -1
+    end;
+    deref(origen)
+  end
+end"
+  "300")
+(prueba "ejemplo 3: transferencia que se revierte"
+  "let saldo = ref(100) in
+  begin
+    atomic
+      begin
+        set saldo := -(deref(saldo), 150);
+        if <(deref(saldo), 0)
+          then abort(\"fondos insuficientes\")
+          else deref(saldo)
+        end
+      end
+    onfail (m) begin print(m); -1 end
+    end;
+    deref(saldo)
+  end
+end"
+  "100")
+(prueba "ejemplo 4: transacciones anidadas"
+  "let a = ref(1), b = ref(1) in
+  begin
+    atomic
+      begin
+        set a := 2;
+        atomic
+          begin
+            set b := 99;
+            abort(\"la hija falla\")
+          end
+        onfail (m) print(m)
+        end;
+        set b := +(deref(b), 10)
+      end
+    onfail (m) print(\"aqui no deberia entrar\")
+    end;
+    print(deref(a));
+    print(deref(b))
+  end
+end"
+  "unit")
+(prueba "ejemplo 8: lo que la reversion no alcanza"
+  "let x = ref(0) in
+  begin
+    atomic
+      begin
+        set x := 42;
+        print(\"dentro de la transaccion x vale\");
+        print(deref(x));
+        abort(\"me arrepenti\")
+      end
+    onfail (m) print(m)
+    end;
+    print(deref(x))
+  end
+end"
+  "unit")
+(prueba "el aborto descarta la celda creada dentro"
+  "let r = ref(0) in begin atomic begin ref(5); abort(\"x\") end onfail (m) unit end; ref(9) end end"
+  "ref(1)")
+(prueba "dentro del bloque deref ve lo tentativo"
+  "let c = ref(1) in atomic begin set c := 7; deref(c) end onfail (m) 0 end end"
+  "7")
+(prueba "tras abortar la celda vuelve a su valor"
+  "let c = ref(1) in begin atomic begin set c := 7; abort(\"x\") end onfail (m) 0 end; deref(c) end end"
+  "1")
+(prueba "el manejador recibe el mensaje" "atomic abort(\"hola\") onfail (m) m end" "hola")
+(prueba "hija confirmada y padre aborta"
+  "let a = ref(0) in begin atomic begin atomic set a := 5 onfail (m) unit end; abort(\"p\") end onfail (m) unit end; deref(a) end end"
+  "0")
+(prueba "aborto dentro de un manejador lo atrapa el padre"
+  "atomic atomic abort(\"h\") onfail (m) abort(\"m2\") end onfail (m) m end"
+  "m2")
+(prueba-rechazo "abort fuera de todo atomic" "abort(\"x\")")
 
 ;; --- Reglas de tipo: literales, let, begin, primitivas, if, while ---
 (prueba-tipo "tipo de un entero" "42" "int")
