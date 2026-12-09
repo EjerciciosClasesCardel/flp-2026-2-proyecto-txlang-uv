@@ -459,6 +459,68 @@
 ;; una clausura guarda parametros, cuerpo y el ambiente donde se creo
 (define-datatype procval procval?
   (closure (ids list?) (body expresion?) (env ambiente?)))
+;; un registro guarda su nombre, sus campos (en el orden declarado) y los valores
+(define-datatype registro registro?
+  (un-registro
+   (nombre symbol?)
+   (campos list?)
+   (valores list?)))
+
+;; lo que lanza abort y atrapa el atomic mas cercano
+(define-datatype senal-aborto senal-aborto?
+  (un-aborto (mensaje string?)))
+
+;; registros declarados en el programa: lista de (nombre campos tipos)
+(define registros-declarados '())
+
+(define registrar-declaraciones
+  (lambda (decls)
+    (begin
+      (set! registros-declarados '())
+      (for-each agregar-declaracion decls))))
+
+(define agregar-declaracion
+  (lambda (decl)
+    (cases decl-registro decl
+      (a-record (nombre campos tipos)
+        (if (assq nombre registros-declarados)
+            (eopl:error 'record "El registro ~s esta declarado dos veces" nombre)
+            (set! registros-declarados
+                  (append registros-declarados (list (list nombre campos tipos)))))))))
+
+;; devuelve (nombre campos tipos) del registro declarado
+(define buscar-registro
+  (lambda (nombre)
+    (let ((declarado (assq nombre registros-declarados)))
+      (if declarado
+          declarado
+          (eopl:error 'record "El registro ~s no esta declarado" nombre)))))
+
+;; primer elemento de lista1 que no esta en lista2 (o #f)
+(define primero-que-falta
+  (lambda (lista1 lista2)
+    (cond ((null? lista1) #f)
+          ((memq (car lista1) lista2) (primero-que-falta (cdr lista1) lista2))
+          (else (car lista1)))))
+
+;; new debe dar todos los campos declarados, sin sobrantes ni repetidos
+(define verificar-campos
+  (lambda (nombre campos ids)
+    (let ((sobra (primero-que-falta ids campos))
+          (falta (primero-que-falta campos ids)))
+      (cond
+        (sobra (eopl:error 'new "El registro ~s no tiene el campo ~s" nombre sobra))
+        (falta (eopl:error 'new "Al registro ~s le falta el campo ~s" nombre falta))
+        ((not (= (length ids) (length campos)))
+         (eopl:error 'new "En el registro ~s hay campos repetidos" nombre))
+        (else #t)))))
+
+;; posicion de x en la lista (x tiene que estar)
+(define indice-de
+  (lambda (x lista i)
+    (if (eq? x (car lista))
+        i
+        (indice-de x (cdr lista) (+ i 1)))))
 
 ;; texto con el que correr muestra un valor
 (define valor->texto
@@ -470,6 +532,10 @@
           ((eq? v valor-unit) "unit")
           ((referencia? v) "<ref>")
           ((procval? v) "<proc>")
+          ((registro? v)
+           (cases registro v
+             (un-registro (nombre campos valores)
+               (string-append "<registro " (symbol->string nombre) ">"))))
           (else "<valor>"))))
 
 ;; texto sin comillas (lo usan print y to-string)
@@ -696,11 +762,13 @@
               (eopl:error 'length "Se esperaba una cadena: ~s" c))))
       (to-string-prim ()
         (valor->cadena (un-argumento 'to-string args)))
+            ;; to-number devuelve un entero (es lo que el chequeador le asigna)
       (to-number-prim ()
         (let ((c (un-argumento 'to-number args)))
-          (if (and (string? c) (string->number c))
-              (string->number c)
-              (eopl:error 'to-number "No se puede convertir a numero: ~s" c))))
+          (let ((n (if (string? c) (string->number c) #f)))
+            (if (and n (integer? n) (exact? n))
+                n
+                (eopl:error 'to-number "No se puede convertir a entero: ~s" c)))))
       ;; print escribe en consola y devuelve unit
       (print-prim ()
         (begin (display (valor->cadena (un-argumento 'print args)))
