@@ -287,19 +287,34 @@
 ;;; 5. TAD almacén
 ;;; ==========================================================
 ;; Celdas que se reservan con ref, se leen con deref y se escriben con set.
-;; En la primera entrega las escrituras son definitivas; en la segunda el
-;; almacén lleva el registro que permite revertir un bloque atomic. Conviene
-;; diseñar la interfaz desde ahora pensando en eso.
+;; Ahora el almacén lleva una pila de transacciones: cada bloque atomic abre
+;; una y, mientras esté abierta, setref! anota el valor anterior de la celda
+;; que escribe. Con esas anotaciones se puede devolver el almacén a como
+;; estaba al entrar al bloque.
+
 ;; una referencia es la posicion de una celda en el almacen
 (define-datatype referencia referencia?
   (a-ref (pos integer?)))
 
+;; una transaccion guarda cuantas celdas habia al abrirse y, por cada celda
+;; escrita, el valor que tenia antes de la primera escritura de la transaccion
+;; (lista de pares (posicion . valor-anterior), la mas nueva primero)
+(define-datatype transaccion transaccion?
+  (una-transaccion
+   (tamano-inicial integer?)
+   (anteriores list?)))
+
 ;; el almacen es una lista: la posicion de cada valor es su referencia
 (define el-almacen 'sin-inicializar)
 
+;; pila de transacciones abiertas: la de arriba es la del atomic mas interno
+(define pila-transacciones '())
+
 (define initialize-store!
   (lambda ()
-    (set! el-almacen '())))
+    (begin
+      (set! el-almacen '())
+      (set! pila-transacciones '()))))
 
 ;; newref: agrega una celda al final y devuelve su referencia
 (define newref
@@ -309,7 +324,7 @@
         (set! el-almacen (append el-almacen (list valor)))
         (a-ref siguiente)))))
 
-;; deref: lee el contenido de la celda
+;; deref: lee el contenido de la celda (dentro de un atomic ve lo tentativo)
 (define deref
   (lambda (ref)
     (cases referencia ref
@@ -318,13 +333,15 @@
             (list-ref el-almacen pos)
             (eopl:error 'deref "La referencia ~s no apunta a ninguna celda del almacen" pos))))))
 
-;; setref!: escribe en la celda
-;; (en la entrega 2 aqui se guarda el valor anterior para las transacciones)
+;; setref!: escribe en la celda, anotando antes el valor anterior
 (define setref!
   (lambda (ref valor)
     (cases referencia ref
       (a-ref (pos)
-        (set! el-almacen (reemplazar-celda el-almacen pos valor))))))
+        (let ((nuevo-almacen (reemplazar-celda el-almacen pos valor)))
+          (begin
+            (anotar-escritura pos)
+            (set! el-almacen nuevo-almacen)))))))
 
 ;; arma una lista igual a la de celdas pero con valor en la posicion pos
 (define reemplazar-celda
@@ -334,6 +351,101 @@
        (eopl:error 'setref! "La referencia no apunta a ninguna celda del almacen"))
       ((= pos 0) (cons valor (cdr celdas)))
       (else (cons (car celdas) (reemplazar-celda (cdr celdas) (- pos 1) valor))))))
+
+;; ---------- transacciones ----------
+
+(define hay-transaccion?
+  (lambda () (not (null? pila-transacciones))))
+
+;; al entrar a un atomic: abre una transaccion con el tamano actual del almacen
+(define abrir-transaccion
+  (lambda ()
+    (set! pila-transacciones
+          (cons (una-transaccion (length el-almacen) '())
+                pila-transacciones))))
+
+;; antes de escribir en la celda pos: si hay una transaccion abierta y es la
+;; primera vez que se escribe esa celda en ella, guarda su valor anterior.
+;; Las celdas creadas dentro (pos >= tamano-inicial) no se anotan: al revertir
+;; se descartan completas.
+(define anotar-escritura
+  (lambda (pos)
+    (if (null? pila-transacciones)
+        'sin-transaccion
+        (cases transaccion (car pila-transacciones)
+          (una-transaccion (tamano-inicial anteriores)
+            (if (or (>= pos tamano-inicial) (assv pos anteriores))
+                'no-hace-falta
+                (set! pila-transacciones
+                      (cons (una-transaccion
+                             tamano-inicial
+                             (cons (cons pos (list-ref el-almacen pos)) anteriores))
+                            (cdr pila-transacciones)))))))))
+
+;; el cuerpo termino bien: las escrituras quedan y se cierra la transaccion.
+;; Lo que escribio pasa a la transaccion padre, porque si el padre aborta
+;; tambien hay que deshacerlo.
+(define confirmar-transaccion
+  (lambda ()
+    (cases transaccion (car pila-transacciones)
+      (una-transaccion (tamano-inicial anteriores)
+        (begin
+          (set! pila-transacciones (cdr pila-transacciones))
+          (pasar-al-padre anteriores))))))
+
+(define pasar-al-padre
+  (lambda (anteriores)
+    (if (null? pila-transacciones)
+        'sin-padre
+        (cases transaccion (car pila-transacciones)
+          (una-transaccion (tamano-padre anteriores-padre)
+            (set! pila-transacciones
+                  (cons (una-transaccion
+                         tamano-padre
+                         (agregar-anteriores anteriores anteriores-padre tamano-padre))
+                        (cdr pila-transacciones))))))))
+
+;; agrega a lo anotado por el padre lo de la hija que el padre aun no tenia
+;; y que ya existia cuando el padre abrio su transaccion
+(define agregar-anteriores
+  (lambda (de-la-hija del-padre tamano-padre)
+    (if (null? de-la-hija)
+        del-padre
+        (let ((pos (car (car de-la-hija))))
+          (if (or (>= pos tamano-padre) (assv pos del-padre))
+              (agregar-anteriores (cdr de-la-hija) del-padre tamano-padre)
+              (agregar-anteriores (cdr de-la-hija)
+                                  (cons (car de-la-hija) del-padre)
+                                  tamano-padre))))))
+
+;; el cuerpo aborto: cada celda anotada vuelve a su valor (de la mas nueva a
+;; la mas vieja) y se descartan las celdas creadas dentro del bloque
+(define revertir-transaccion
+  (lambda ()
+    (cases transaccion (car pila-transacciones)
+      (una-transaccion (tamano-inicial anteriores)
+        (begin
+          (set! pila-transacciones (cdr pila-transacciones))
+          (restaurar-celdas anteriores)
+          (set! el-almacen (primeras-celdas el-almacen tamano-inicial)))))))
+
+(define restaurar-celdas
+  (lambda (anteriores)
+    (if (null? anteriores)
+        'listo
+        (begin
+          (set! el-almacen
+                (reemplazar-celda el-almacen
+                                  (car (car anteriores))
+                                  (cdr (car anteriores))))
+          (restaurar-celdas (cdr anteriores))))))
+
+;; las primeras n celdas de la lista
+(define primeras-celdas
+  (lambda (celdas n)
+    (if (= n 0)
+        '()
+        (cons (car celdas) (primeras-celdas (cdr celdas) (- n 1))))))
 
 ;;; ==========================================================
 ;;; 6. Valores expresados
