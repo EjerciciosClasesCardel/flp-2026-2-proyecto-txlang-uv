@@ -148,10 +148,77 @@
  especificacion-lexica
  especificacion-gramatical)
 
-(define scan&parse
+(define scan&parse/sllgen
   (sllgen:make-string-parser
    especificacion-lexica
    especificacion-gramatical))
+
+;; SLLGEN representa las repeticiones mediante arbno y separated-list. La
+;; especificacion de TxLang-UV exige al menos una declaracion en letrec y al
+;; menos un argumento en las primitivas; se validan aqui para conservar esa
+;; cardinalidad en la interfaz publica del parser.
+(define validar-lista-expresiones!
+  (lambda (expresiones)
+    (if (null? expresiones)
+        #t
+        (begin
+          (validar-expresion! (car expresiones))
+          (validar-lista-expresiones! (cdr expresiones))))))
+
+(define validar-expresion!
+  (lambda (exp)
+    (cases expresion exp
+      (lit-exp (n) #t)
+      (flot-exp (n) #t)
+      (cadena-exp (c) #t)
+      (car-exp (c) #t)
+      (true-exp () #t)
+      (false-exp () #t)
+      (unit-exp () #t)
+      (var-exp (id) #t)
+      (let-exp (ids exps cuerpo)
+        (begin (validar-lista-expresiones! exps)
+               (validar-expresion! cuerpo)))
+      (ref-exp (e) (validar-expresion! e))
+      (deref-exp (e) (validar-expresion! e))
+      (set-exp (e1 e2) (begin (validar-expresion! e1) (validar-expresion! e2)))
+      (begin-exp (primera resto)
+        (validar-lista-expresiones! (cons primera resto)))
+      (if-exp (prueba entonces elif-pruebas elif-ramas alternativa)
+        (begin (validar-expresion! prueba)
+               (validar-expresion! entonces)
+               (validar-lista-expresiones! elif-pruebas)
+               (validar-lista-expresiones! elif-ramas)
+               (validar-expresion! alternativa)))
+      (while-exp (prueba cuerpo)
+        (begin (validar-expresion! prueba) (validar-expresion! cuerpo)))
+      (prim-exp (prim argumentos)
+        (if (null? argumentos)
+            (eopl:error 'scan&parse "Una primitiva requiere al menos un argumento")
+            (validar-lista-expresiones! argumentos)))
+      (proc-exp (ids tipos cuerpo) (validar-expresion! cuerpo))
+      (apply-exp (rator rands)
+        (begin (validar-expresion! rator) (validar-lista-expresiones! rands)))
+      (letrec-exp (tipos-ret nombres ids-lista tipos-lista cuerpos cuerpo)
+        (if (null? nombres)
+            (eopl:error 'scan&parse "letrec requiere al menos una funcion")
+            (begin (validar-lista-expresiones! cuerpos)
+                   (validar-expresion! cuerpo))))
+      (atomic-exp (cuerpo id manejador)
+        (begin (validar-expresion! cuerpo) (validar-expresion! manejador)))
+      (abort-exp (e) (validar-expresion! e))
+      (new-exp (nombre campos exps) (validar-lista-expresiones! exps))
+      (field-exp (e campo) (validar-expresion! e)))))
+
+(define validar-programa-forma!
+  (lambda (pgm)
+    (cases programa pgm
+      (un-programa (declaraciones cuerpo)
+        (begin (validar-expresion! cuerpo) pgm)))))
+
+(define scan&parse
+  (lambda (texto)
+    (validar-programa-forma! (scan&parse/sllgen texto))))
 
 ;; Permite consultar los datatypes generados por SLLGEN.
 (define mostrar-datatypes
