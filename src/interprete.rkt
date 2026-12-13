@@ -10,7 +10,7 @@
 ;; =========================================================
 ;; MODULO: INTERPRETE
 ;; Evaluacion de expresiones TxLang-UV.
-;; Alcance: primera entrega y transacciones (atomic, abort).
+;; Alcance: primera entrega, transacciones y registros.
 ;; =========================================================
 
 
@@ -184,6 +184,17 @@
       (unit-val ()
         (cases expval b
           (unit-val () #t)
+          (else #f)))
+
+      ;; El orden de los campos no cambia el valor de un registro.
+      (registro-val (nombre campos valores)
+        (cases expval b
+          (registro-val (otro-nombre otros-campos otros-valores)
+            (and (eqv? nombre otro-nombre)
+                 (let comparar ((ids campos) (vs valores))
+                   (or (null? ids)
+                       (and (valores-iguales? (car vs) (expval->campo b (car ids)))
+                            (comparar (cdr ids) (cdr vs)))))))
           (else #f)))
 
       (proc-val (p c e)
@@ -534,16 +545,12 @@
         (ejecutar-abort (value-of e amb)))
 
 
-      ;; Construcciones de segunda entrega
+      ;; El chequeador ya valido los nombres y tipos de los campos.
       (new-exp (nombre campos valores)
-        (eopl:error
-         'new
-         "Los registros pertenecen a la segunda entrega"))
+        (registro-val nombre campos (evaluar-lista valores amb)))
 
       (field-exp (e campo)
-        (eopl:error
-         'field
-         "Los registros pertenecen a la segunda entrega")))))
+        (expval->campo (value-of e amb) campo)))))
 
 
 (provide (all-defined-out))
