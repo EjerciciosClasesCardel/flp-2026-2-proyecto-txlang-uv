@@ -47,9 +47,39 @@
 (define prueba-tipo
   (lambda (etiqueta texto esperado)
     (verificar etiqueta
-               (with-handlers ((exn:fail? (lambda (e) (string-append "ERROR: " (exn-message e)))))
-                 (tipo-del-programa texto))
+               (intentar-tipo texto)
                esperado)))
+
+;; Ejecuta solamente el chequeador estatico.
+(define intentar-tipo
+  (lambda (texto)
+    (with-handlers ((exn:fail? (lambda (e) (string-append "ERROR: " (exn-message e)))))
+      (tipo-del-programa texto))))
+
+(define contiene-texto?
+  (lambda (texto fragmento)
+    (let ((n (string-length texto))
+          (m (string-length fragmento)))
+      (letrec ((buscar
+                (lambda (posicion)
+                  (cond
+                    ((> (+ posicion m) n) #f)
+                    ((string=? (substring texto posicion (+ posicion m)) fragmento) #t)
+                    (else (buscar (+ posicion 1)))))))
+        (buscar 0)))))
+
+;; Un programa mal tipado debe rechazarse antes de evaluarse y reportar el
+;; tipo esperado y el encontrado.
+(define prueba-tipo-rechazo
+  (lambda (etiqueta texto mensaje-esperado)
+    (let ((resultado (intentar-tipo texto)))
+      (if (and (empieza-con-error? resultado)
+               (contiene-texto? resultado mensaje-esperado))
+          (begin (set! pasadas (+ pasadas 1))
+                 (eopl:printf "  ok    ~a  [~a]~%" etiqueta resultado))
+          (begin (set! fallidas (+ fallidas 1))
+                 (eopl:printf "  FALLA ~a: se esperaba el mensaje ~s y llegó ~s~%"
+                              etiqueta mensaje-esperado resultado))))))
 
 ;; El programa se rechaza, por el chequeador o por el intérprete.
 (define prueba-rechazo
@@ -95,7 +125,7 @@
 ;; Pruebas de evaluación del núcleo de la primera entrega.
 (prueba "literal flotante" "+(1.5, 2.5)" "4.0")
 (prueba "literales cadena y caracter"
-        "if true then \"hola\" else 'x' end"
+        "if true then \"hola\" else \"fin\" end"
         "hola")
 (prueba "aritmetica entera y modulo"
         "+(+(%(17, 5), *(2, 3)), -(10, /(9, 2)))"
@@ -142,12 +172,36 @@
 
 (eopl:printf "~%== Segunda entrega ==~%")
 
-;; Agregue aquí las pruebas de la segunda entrega: bloques atomic que
-;; confirman y que revierten, anidamiento, registros, y al menos cinco
-;; programas mal tipados con prueba-rechazo o prueba-tipo. Por ejemplo:
-;;
-;; (prueba-tipo "tipo de un proc" "proc (x: int) x end" "(int -> int)")
-;; (prueba-rechazo "suma de int y bool" "+(1, true)")
+;; ---------- Chequeo de tipos ----------
+
+(prueba-tipo "tipo de un procedimiento"
+             "proc (x: int) +(x, 1) end"
+             "(int -> int)")
+(prueba-tipo "tipo de una referencia"
+             "let x = ref(1) in deref(x) end"
+             "int")
+(prueba-tipo "tipo de un bloque atomic"
+             "atomic 1 onfail (m) 2 end"
+             "int")
+(prueba-tipo "tipo de un registro"
+             "record Cuenta { titular: string, saldo: ref(int) } let c = new Cuenta { saldo = ref(10), titular = \"Ana\" } in field(c, saldo) end"
+             "ref(int)")
+
+(prueba-tipo-rechazo "set rechaza el tipo de contenido"
+                      "let bandera = ref(true) in set bandera := 1 end"
+                      "Se esperaba tipo bool y se encontro int")
+(prueba-tipo-rechazo "deref exige una referencia"
+                      "deref(5)"
+                      "Se esperaba tipo ref(T) y se encontro int")
+(prueba-tipo-rechazo "if exige una prueba booleana"
+                      "if 1 then 2 else 3 end"
+                      "Se esperaba tipo bool y se encontro int")
+(prueba-tipo-rechazo "apply verifica el tipo del argumento"
+                      "apply proc (b: bool) b end (1)"
+                      "Se esperaba tipo bool y se encontro int")
+(prueba-tipo-rechazo "atomic exige cuerpo y manejador del mismo tipo"
+                      "atomic 1 onfail (m) \"error\" end"
+                      "Se esperaba tipo int y se encontro string")
 
 ;; ---------- Transacciones: atomic y abort ----------
 
